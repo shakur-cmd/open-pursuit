@@ -28,8 +28,8 @@ export interface NormalizedOpportunity {
 export interface OpportunitySource {
   id: string; // matches opportunities.source / saved_searches.source
   label: string;
-  /** Needs org.samApiKey (budget-limited SAM.gov calls). */
+  /** Needs samKeyFor(org), from org.samApiKey or SAM_API_KEY (budget-limited SAM.gov calls). */
   requiresSamKey?: boolean;
   /** Run one saved search's params against the portal. */
-  search(org: Organization, params: Record<string, string>): Promise<NormalizedOpportunity[]>;
+  search(org: Organization, params: Record<string, string>, reservedRequests?: number): Promise<NormalizedOpportunity[]>;
 }

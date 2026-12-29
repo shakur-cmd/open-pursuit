@@ -91,9 +91,10 @@ function firecrawlProvider(apiKey: string): FetchProvider {
           onlyMainContent: true,
           jsonOptions: { schema: PROSPECT_SCHEMA },
         }),
-      });
-      if (!res.ok) return null; // page blocked/unreachable — keep the SERP-only prospect
-      const json = await res.json();
+        signal: AbortSignal.timeout(20000),
+      }).catch(() => null);
+      if (!res?.ok) return null; // page blocked/unreachable — keep the SERP-only prospect
+      const json = await res.json().catch(() => null);
       const d = json?.data?.json;
       if (!d) return null;
       return {

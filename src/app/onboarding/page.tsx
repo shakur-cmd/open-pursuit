@@ -1,6 +1,7 @@
 // Progressive onboarding (PRD §7, v1.5 decision): every field skippable, app
 // fully usable without them, data entered once and reused everywhere.
-import { createOrg, getActiveOrg, updateOrgProfile } from "@/lib/actions";
+import { getActiveOrg } from "@/lib/active-org";
+import { createOrg, updateOrgProfile } from "@/lib/actions";
 import { Card, SectionTitle } from "@/components/ui";
 import { redirect } from "next/navigation";
 

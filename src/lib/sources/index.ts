@@ -9,7 +9,6 @@ import { searchNyscr } from "./nyscr";
 import { searchGsaForecast } from "./gsa-forecast";
 import { searchEva } from "./eva";
 import { searchVendornet } from "./vendornet";
-import { searchEmma } from "./emma";
 import type { OpportunitySource } from "./types";
 
 export type { NormalizedOpportunity, OpportunitySource } from "./types";
@@ -27,7 +26,7 @@ export const SOURCES: Record<string, OpportunitySource> = {
     id: "samgov",
     label: "SAM.gov (federal contracts)",
     requiresSamKey: true,
-    async search(org, params) {
+    async search(org, params, reservedRequests) {
       const key = samKeyFor(org);
       if (!key) throw new Error("No SAM.gov API key — add it in Settings or set SAM_API_KEY in .env");
       const { notices } = await searchSam(org.id, key, org.samApiTier, {
@@ -37,6 +36,7 @@ export const SOURCES: Record<string, OpportunitySource> = {
         ncode: params.ncode,
         state: params.state,
         limit: 100,
+        reservedRequests,
       });
       return notices.map(normalizeSamNotice);
     },
@@ -81,13 +81,6 @@ export const SOURCES: Record<string, OpportunitySource> = {
     label: "Wisconsin VendorNet",
     async search(_org, params) {
       return searchVendornet({ keyword: params.keyword });
-    },
-  },
-  emma: {
-    id: "emma",
-    label: "Maryland eMMA",
-    async search(_org, params) {
-      return searchEmma({ keyword: params.keyword });
     },
   },
 };

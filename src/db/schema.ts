@@ -137,7 +137,7 @@ export const alerts = pgTable("alerts", {
   orgId: uuid("org_id")
     .notNull()
     .references(() => organizations.id, { onDelete: "cascade" }),
-  kind: text("kind").notNull(), // deadline | new_match | sync | readiness
+  kind: text("kind").notNull(), // deadline | new_match | sync | readiness | bench | intelligence
   message: text("message").notNull(),
   opportunityId: uuid("opportunity_id"),
   createdAt: timestamp("created_at").notNull().defaultNow(),

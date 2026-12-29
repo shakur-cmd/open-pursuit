@@ -9,8 +9,7 @@ import { and, eq } from "drizzle-orm";
 import { getDb, schema } from "@/db";
 import { searchGrants, normalizeGrant } from "@/lib/grantsgov";
 import { searchSam, normalizeSamNotice, usDate, SamBudgetExceededError, samKeyFor } from "@/lib/samgov";
-import { scoreOpportunity } from "@/lib/scoring";
-import { upsertOpportunity, rescoreOrg, runSavedSearchById } from "@/lib/sync-core";
+import { upsertBatch, rescoreOrg, runSavedSearchById } from "@/lib/sync-core";
 import {
   summarizeOpportunity,
   extractWorkPackages,
@@ -19,19 +18,7 @@ import {
   type OutreachKind,
 } from "@/lib/ai";
 
-const ORG_COOKIE = "activeOrgId";
-
-export async function getActiveOrg() {
-  const db = await getDb();
-  const jar = await cookies();
-  const id = jar.get(ORG_COOKIE)?.value;
-  if (id) {
-    const [org] = await db.select().from(schema.organizations).where(eq(schema.organizations.id, id));
-    if (org) return org;
-  }
-  const [first] = await db.select().from(schema.organizations).limit(1);
-  return first ?? null;
-}
+import { ORG_COOKIE, requireOrg } from "./active-org";
 
 export async function switchOrg(orgId: string) {
   const jar = await cookies();
@@ -52,6 +39,7 @@ export async function createOrg(formData: FormData) {
 // Progressive onboarding (PRD §7 v1.5): every field skippable; whatever is
 // provided lands on the profile once and is reused everywhere.
 export async function updateOrgProfile(orgId: string, formData: FormData) {
+  await requireOrg(orgId);
   const db = await getDb();
   const str = (k: string) => {
     const v = formData.get(k);
@@ -85,11 +73,13 @@ export async function updateOrgProfile(orgId: string, formData: FormData) {
   }
   if (Object.keys(updates).length) {
     await db.update(schema.organizations).set(updates).where(eq(schema.organizations.id, orgId));
+    await rescoreOrg(orgId);
   }
   revalidatePath("/", "layout");
 }
 
 export async function setReadinessStatus(orgId: string, key: string, status: string) {
+  await requireOrg(orgId);
   const db = await getDb();
   await db
     .insert(schema.readinessItems)
@@ -103,10 +93,11 @@ export async function setReadinessStatus(orgId: string, key: string, status: str
 }
 
 export async function syncGrants(orgId: string, keyword: string) {
+  await requireOrg(orgId);
   const db = await getDb();
   const { hits, hitCount } = await searchGrants({ keyword, rows: 50 });
-  for (const hit of hits) await upsertOpportunity(orgId, normalizeGrant(hit));
-  await rescoreAll(orgId);
+  const changes = await upsertBatch(orgId,hits.map(hit => normalizeGrant(hit)));
+  await rescoreOrg(orgId,changes.map(c => c.id));
   await db.insert(schema.alerts).values({
     orgId,
     kind: "sync",
@@ -117,6 +108,7 @@ export async function syncGrants(orgId: string, keyword: string) {
 }
 
 export async function syncSam(orgId: string, params: { title?: string; ncode?: string; state?: string; daysBack?: number }) {
+  await requireOrg(orgId);
   const db = await getDb();
   const [org] = await db.select().from(schema.organizations).where(eq(schema.organizations.id, orgId));
   const samKey = org ? samKeyFor(org) : null;
@@ -132,8 +124,8 @@ export async function syncSam(orgId: string, params: { title?: string; ncode?: s
       state: params.state,
       limit: 100,
     });
-    for (const n of notices) await upsertOpportunity(orgId, normalizeSamNotice(n));
-    await rescoreAll(orgId);
+    const changes = await upsertBatch(orgId,notices.map(n => normalizeSamNotice(n)));
+    await rescoreOrg(orgId,changes.map(c => c.id));
     await db.insert(schema.alerts).values({ orgId, kind: "sync", message: `SAM.gov: ${notices.length} notices synced` });
   } catch (e) {
     if (e instanceof SamBudgetExceededError) {
@@ -146,24 +138,20 @@ export async function syncSam(orgId: string, params: { title?: string; ncode?: s
 }
 
 export async function rescoreAll(orgId: string) {
+  await requireOrg(orgId);
   await rescoreOrg(orgId);
   revalidatePath("/search");
 }
 
 export async function generateSummary(oppId: string) {
   const db = await getDb();
-  const [opp] = await db.select().from(schema.opportunities).where(eq(schema.opportunities.id, oppId));
+  const [opp] = await db.select().from(schema.opportunities).where(and(eq(schema.opportunities.id, oppId), eq(schema.opportunities.orgId, await requireOrg())));
   if (!opp) return;
   const [org] = await db.select().from(schema.organizations).where(eq(schema.organizations.id, opp.orgId));
   if (!org) return;
-  try {
-    const summary = await summarizeOpportunity(opp, org);
-    await db.update(schema.opportunities).set({ aiSummary: summary }).where(eq(schema.opportunities.id, oppId));
-  } catch (e) {
-    await db.update(schema.opportunities).set({
-      aiSummary: `⚠ AI call failed: ${e instanceof Error ? e.message : String(e)} — check the AI provider in Settings.`,
-    }).where(eq(schema.opportunities.id, oppId));
-  }
+  const summary = await summarizeOpportunity(opp, org);
+  if (!summary.trim()) throw new Error("Empty AI summary");
+  await db.update(schema.opportunities).set({ aiSummary: summary }).where(eq(schema.opportunities.id, oppId));
   revalidatePath(`/opportunities/${oppId}`);
 }
 
@@ -179,7 +167,7 @@ export async function saveAiSettings(
   _prev: SettingsFormState,
   formData: FormData
 ): Promise<SettingsFormState> {
-  const { setSetting, resolveLlmConfig, complete, PROVIDER_PRESETS, normalizeOpenAiCompatibleBaseUrl, validateOpenRouterChatModel } = await import("@/lib/llm");
+  const { getSetting, retainedKey, resolveLlmConfig, complete, PROVIDER_PRESETS, normalizeOpenAiCompatibleBaseUrl, validateOpenRouterChatModel } = await import("@/lib/llm");
   const preset = String(formData.get("preset") ?? "anthropic");
   const provider = preset === "anthropic" ? "anthropic" : "openai-compatible";
   const model = String(formData.get("model") ?? "").trim() || PROVIDER_PRESETS[preset]?.exampleModel || "";
@@ -198,21 +186,38 @@ export async function saveAiSettings(
     return { ok: false, message: "Anthropic needs an API key — nothing saved." };
   }
 
-  // Persist the selected provider/key first so a bad model does not snap the form
-  // back to an env-derived fallback on the next render.
-  await setSetting("ai.preset", preset);
-  await setSetting("ai.provider", provider);
-  if (key !== "••••••••") await setSetting("ai.apiKey", key); // masked value = "keep existing key"
-  await setSetting("ai.baseUrl", baseUrl);
-
-  const modelError = await validateOpenRouterChatModel(model, baseUrl);
-  if (modelError) {
-    revalidatePath("/settings");
-    revalidatePath("/", "layout");
-    return { ok: false, message: `Provider/key saved, but the model was not saved: ${modelError}` };
+  if (baseUrl) {
+    try {
+      const url = new URL(baseUrl);
+      if (url.username || url.password || url.search || url.hash ||
+          !(url.protocol === "https:" || (url.protocol === "http:" && ["localhost","127.0.0.1","[::1]"].includes(url.hostname)))) throw new Error();
+    } catch { return {ok:false,message:"Use an HTTPS endpoint or local HTTP server."}; }
   }
-
-  await setSetting("ai.model", model);
+  const modelError = await validateOpenRouterChatModel(model, baseUrl);
+  if (modelError) return {ok:false,message:modelError};
+  const db = await getDb();
+  const masked = key === "••••••••";
+  const previous = await resolveLlmConfig();
+  if (masked) {
+    try { retainedKey(previous, provider, baseUrl); }
+    catch (error) { return {ok:false,message:(error as Error).message}; }
+  }
+  // Never copy an environment credential into persistent settings.
+  const stored = await getSetting("ai.apiKey");
+  if (masked && stored !== null && stored !== previous?.apiKey && stored !== "")
+    return {ok:false,message:"Settings changed. Reload before saving."};
+  await db.transaction(async tx => {
+    const entries = {"ai.preset":preset,"ai.provider":provider,"ai.baseUrl":baseUrl,"ai.model":model,"ai.apiKey":masked ? stored : key};
+    for (const [name,value] of Object.entries(entries)) {
+      if (value === null) {
+        await tx.delete(schema.appSettings).where(eq(schema.appSettings.key,name));
+      } else {
+        await tx.insert(schema.appSettings).values({key:name,value}).onConflictDoUpdate({
+          target:schema.appSettings.key,set:{value,updatedAt:new Date()}
+        });
+      }
+    }
+  });
   revalidatePath("/settings");
   revalidatePath("/", "layout");
 
@@ -244,6 +249,7 @@ export async function saveSamSettings(
   _prev: SettingsFormState,
   formData: FormData
 ): Promise<SettingsFormState> {
+  await requireOrg(orgId);
   const db = await getDb();
   const key = String(formData.get("samApiKey") ?? "").trim();
   const tier = String(formData.get("samApiTier") ?? "personal");
@@ -260,17 +266,18 @@ export async function saveSamSettings(
 }
 
 export async function createPursuit(orgId: string, opportunityId: string, pursuitMode: string | null) {
+  await requireOrg(orgId);
   const db = await getDb();
   // Idempotent per opportunity — a double-submit or stale page must not fork the
   // workspace (requirements are opportunity-scoped; two pursuits would fight over them).
   const [existing] = await db
     .select()
     .from(schema.pursuits)
-    .where(eq(schema.pursuits.opportunityId, opportunityId));
+    .where(and(eq(schema.pursuits.opportunityId, opportunityId),eq(schema.pursuits.orgId,orgId)));
   if (existing) redirect(`/workspace/${existing.id}`);
   // Derive the org from the opportunity — a stale form submitted after an entity
   // switch must not create a pursuit under the wrong entity.
-  const [opp] = await db.select().from(schema.opportunities).where(eq(schema.opportunities.id, opportunityId));
+  const [opp] = await db.select().from(schema.opportunities).where(and(eq(schema.opportunities.id, opportunityId), eq(schema.opportunities.orgId, await requireOrg())));
   if (!opp) return;
   await db.insert(schema.pursuits).values({ orgId: opp.orgId, opportunityId, pursuitMode, stage: "reviewing" });
   revalidatePath("/pursuits");
@@ -279,11 +286,12 @@ export async function createPursuit(orgId: string, opportunityId: string, pursui
 
 export async function updatePursuitStage(pursuitId: string, stage: string) {
   const db = await getDb();
-  await db.update(schema.pursuits).set({ stage }).where(eq(schema.pursuits.id, pursuitId));
+  await db.update(schema.pursuits).set({ stage }).where(and(eq(schema.pursuits.id, pursuitId), eq(schema.pursuits.orgId, await requireOrg())));
   revalidatePath("/pursuits");
 }
 
 export async function saveSearch(orgId: string, formData: FormData) {
+  await requireOrg(orgId);
   const db = await getDb();
   const name = String(formData.get("name") ?? "").trim();
   const source = String(formData.get("source") ?? "samgov");
@@ -326,6 +334,7 @@ export async function saveDiscoverySettings(
 }
 
 export async function runDiscovery(orgId: string, formData: FormData) {
+  await requireOrg(orgId);
   const { resolveSearchProvider, resolveFetchProvider, looksLikeBusinessSite } = await import("@/lib/discovery");
   const db = await getDb();
   const keyword = String(formData.get("keyword") ?? "").trim();
@@ -351,11 +360,17 @@ export async function runDiscovery(orgId: string, formData: FormData) {
   };
   const knownHosts = new Set(existing.map((s) => hostOf(s.website ?? s.sourceUrl)));
 
-  let added = 0;
+  const candidates = [];
   for (const r of results.slice(0, 6)) {
-    const host = new URL(r.url).hostname.replace(/^www\./, "");
+    const host = hostOf(r.url);
+    if (!host) continue;
     if (knownHosts.has(host)) continue;
     knownHosts.add(host);
+    candidates.push({r,host});
+  }
+  const added = candidates.length;
+  for (let i=0;i<added;i+=3) {
+    await Promise.all(candidates.slice(i,i+3).map(async ({r,host}) => {
     const extracted = fetcher ? await fetcher.extract(r.url) : null;
     await db.insert(schema.subcontractors).values({
       orgId,
@@ -371,7 +386,7 @@ export async function runDiscovery(orgId: string, formData: FormData) {
       sourceUrl: r.url,
       retrievedAt: new Date(),
     });
-    added++;
+    }));
   }
   await db.insert(schema.alerts).values({
     orgId,
@@ -383,7 +398,7 @@ export async function runDiscovery(orgId: string, formData: FormData) {
 
 export async function deleteSubcontractor(subId: string) {
   const db = await getDb();
-  await db.delete(schema.subcontractors).where(eq(schema.subcontractors.id, subId));
+  await db.delete(schema.subcontractors).where(and(eq(schema.subcontractors.id, subId), eq(schema.subcontractors.orgId, await requireOrg())));
   revalidatePath("/bench");
 }
 
@@ -391,30 +406,36 @@ export async function deleteSubcontractor(subId: string) {
 
 export async function extractPackages(oppId: string) {
   const db = await getDb();
-  const [opp] = await db.select().from(schema.opportunities).where(eq(schema.opportunities.id, oppId));
+  const [opp] = await db.select().from(schema.opportunities).where(and(eq(schema.opportunities.id, oppId), eq(schema.opportunities.orgId, await requireOrg())));
   if (!opp) return;
   const extracted = await extractWorkPackages(opp);
-  // Re-extract replaces prior AI packages (manual ones stay) — otherwise retries duplicate cards.
-  await db
-    .delete(schema.workPackages)
-    .where(and(eq(schema.workPackages.opportunityId, oppId), eq(schema.workPackages.source, "ai")));
-  for (const p of extracted) {
-    await db.insert(schema.workPackages).values({
-      orgId: opp.orgId,
-      opportunityId: opp.id,
-      title: p.title,
-      description: p.description,
-      capabilityTags: p.capabilityTags ?? [],
-      qualificationCriteria: p.qualificationCriteria,
-    });
-  }
+  if (!extracted.length) throw new Error("No packages extracted. Existing packages retained.");
+  await db.transaction(async tx => {
+    // Re-extract replaces prior AI packages (manual ones stay) — otherwise retries duplicate cards.
+    await tx
+      .delete(schema.workPackages)
+      .where(and(eq(schema.workPackages.opportunityId, oppId), eq(schema.workPackages.source, "ai")));
+    for (const p of extracted) {
+      await tx.insert(schema.workPackages).values({
+        orgId: opp.orgId,
+        opportunityId: opp.id,
+        title: p.title,
+        description: p.description,
+        capabilityTags: p.capabilityTags ?? [],
+        qualificationCriteria: p.qualificationCriteria,
+      });
+    }
+  });
   revalidatePath(`/opportunities/${oppId}`);
 }
 
 export async function addWorkPackage(orgId: string, oppId: string, formData: FormData) {
+  await requireOrg(orgId);
   const db = await getDb();
   const title = String(formData.get("title") ?? "").trim();
   if (!title) return;
+  const [opp] = await db.select().from(schema.opportunities).where(and(eq(schema.opportunities.id,oppId),eq(schema.opportunities.orgId,orgId)));
+  if (!opp) throw new Error("Opportunity unavailable");
   await db.insert(schema.workPackages).values({
     orgId,
     opportunityId: oppId,
@@ -431,11 +452,12 @@ export async function addWorkPackage(orgId: string, oppId: string, formData: For
 
 export async function deleteWorkPackage(pkgId: string, oppId: string) {
   const db = await getDb();
-  await db.delete(schema.workPackages).where(eq(schema.workPackages.id, pkgId));
+  await db.delete(schema.workPackages).where(and(eq(schema.workPackages.id,pkgId),eq(schema.workPackages.opportunityId,oppId),eq(schema.workPackages.orgId,await requireOrg())));
   revalidatePath(`/opportunities/${oppId}`);
 }
 
 export async function addSubcontractor(orgId: string, formData: FormData) {
+  await requireOrg(orgId);
   const db = await getDb();
   const name = String(formData.get("name") ?? "").trim();
   if (!name) return;
@@ -464,6 +486,7 @@ export async function addSubcontractor(orgId: string, formData: FormData) {
 
 // CSV import (PRD §7): header row required; recognized columns match the add form.
 export async function importSubsCsv(orgId: string, formData: FormData) {
+  await requireOrg(orgId);
   const db = await getDb();
   const csv = String(formData.get("csv") ?? "").trim();
   if (!csv) return;
@@ -477,12 +500,12 @@ export async function importSubsCsv(orgId: string, formData: FormData) {
   const headers = parseLine(headerLine).map((h) => h.toLowerCase().replace(/[^a-z]/g, ""));
   const col = (cells: string[], name: string) => cells[headers.indexOf(name)] ?? "";
   const listOf = (v: string) => v.split(/[,;|]/).map((s) => s.trim()).filter(Boolean);
-  let imported = 0;
+  const rows: (typeof schema.subcontractors.$inferInsert)[] = [];
   for (const line of lines) {
     const cells = parseLine(line);
     const name = col(cells, "name");
     if (!name) continue;
-    await db.insert(schema.subcontractors).values({
+    rows.push({
       orgId,
       name,
       contactName: col(cells, "contactname") || col(cells, "contact") || null,
@@ -496,15 +519,18 @@ export async function importSubsCsv(orgId: string, formData: FormData) {
       state: col(cells, "state").toUpperCase().slice(0, 2) || null,
       notes: col(cells, "notes") || null,
     });
-    imported++;
   }
+  const imported = rows.length;
+  await db.transaction(async tx => {
+    for (let i=0;i<imported;i+=500) await tx.insert(schema.subcontractors).values(rows.slice(i,i+500));
+  });
   await db.insert(schema.alerts).values({ orgId, kind: "bench", message: `CSV import: ${imported} subcontractors added` });
   revalidatePath("/bench");
 }
 
 export async function setSubStatus(subId: string, status: string) {
   const db = await getDb();
-  await db.update(schema.subcontractors).set({ status }).where(eq(schema.subcontractors.id, subId));
+  await db.update(schema.subcontractors).set({ status }).where(and(eq(schema.subcontractors.id, subId), eq(schema.subcontractors.orgId, await requireOrg())));
   revalidatePath("/bench");
 }
 
@@ -516,6 +542,7 @@ export async function createOutreach(
   pkgId: string | null,
   dueDate: string | null
 ) {
+  await requireOrg(orgId);
   const db = await getDb();
   const [org] = await db.select().from(schema.organizations).where(eq(schema.organizations.id, orgId));
   const [sub] = await db
@@ -536,6 +563,7 @@ export async function createOutreach(
         .from(schema.workPackages)
         .where(and(eq(schema.workPackages.id, pkgId), eq(schema.workPackages.orgId, orgId)))
     : [null];
+  if (sub.status !== "active" || (oppId && !opp) || (pkgId && (!pkg || pkg.opportunityId !== oppId))) throw new Error("Invalid outreach selection");
   const content = await generateOutreach(kind, org, sub, opp ?? null, pkg ?? null);
   await db.insert(schema.outreachRequests).values({
     orgId,
@@ -554,20 +582,27 @@ export async function setOutreachStatus(requestId: string, status: string) {
   await db
     .update(schema.outreachRequests)
     .set({ status, ...(status === "sent" ? { sentAt: new Date() } : {}) })
-    .where(eq(schema.outreachRequests.id, requestId));
+    .where(and(eq(schema.outreachRequests.id, requestId), eq(schema.outreachRequests.orgId, await requireOrg())));
   revalidatePath("/outreach");
 }
 
 export async function intakeResponse(orgId: string, formData: FormData) {
+  await requireOrg(orgId);
   const db = await getDb();
   const subId = String(formData.get("subcontractorId") ?? "");
   const rawInput = String(formData.get("rawInput") ?? "").trim();
   if (!subId || !rawInput) return;
-  const [sub] = await db.select().from(schema.subcontractors).where(eq(schema.subcontractors.id, subId));
+  const [sub] = await db.select().from(schema.subcontractors).where(and(eq(schema.subcontractors.id, subId), eq(schema.subcontractors.orgId, await requireOrg())));
   if (!sub) return;
   const requestId = String(formData.get("outreachRequestId") ?? "") || null;
+  if (requestId) {
+    const t = schema.outreachRequests;
+    const [request] = await db.select().from(t).where(and(eq(t.id,requestId),eq(t.orgId,orgId),eq(t.subcontractorId,subId)));
+    if (!request) throw new Error("Outreach request does not belong to this subcontractor");
+  }
   const { extracted, gaps } = await normalizeSubResponse(sub, rawInput);
-  await db.insert(schema.subResponses).values({
+  await db.transaction(async tx => {
+    await tx.insert(schema.subResponses).values({
     orgId,
     subcontractorId: subId,
     outreachRequestId: requestId,
@@ -576,11 +611,19 @@ export async function intakeResponse(orgId: string, formData: FormData) {
     extracted,
     gaps,
   });
-  if (requestId) await setOutreachStatus(requestId, "responded");
+    if (requestId) {
+      const t = schema.outreachRequests;
+      const updated = await tx.update(t).set({status:"responded"}).where(and(eq(t.id,requestId),eq(t.orgId,orgId),eq(t.subcontractorId,subId))).returning();
+      if (!updated.length) throw new Error("Outreach request changed");
+    }
+  });
   revalidatePath("/outreach");
 }
 
 export async function runSavedSearch(searchId: string) {
+  const t = schema.savedSearches;
+  const [search] = await (await getDb()).select().from(t).where(and(eq(t.id,searchId),eq(t.orgId,await requireOrg())));
+  if (!search) throw new Error("Search unavailable");
   await runSavedSearchById(searchId);
   revalidatePath("/search");
   revalidatePath("/");

@@ -6,7 +6,6 @@ out/
 *.tsbuildinfo
 next-env.d.ts
 .pgdata*/
-drizzle/meta/
 .DS_Store
 .pgdata-backups/
 .pgdata.lock.json

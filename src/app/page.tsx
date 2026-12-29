@@ -1,8 +1,8 @@
 // Dashboard (PRD §7): what needs attention today.
 import Link from "next/link";
-import { and, desc, eq, gte, isNotNull, lte } from "drizzle-orm";
+import { isNull, notInArray, or, and, desc, eq, gte, isNotNull, lte } from "drizzle-orm";
 import { getDb, schema } from "@/db";
-import { getActiveOrg } from "@/lib/actions";
+import { getActiveOrg } from "@/lib/active-org";
 import { profileFlags, readinessProgress } from "@/lib/readiness";
 import { Card, SectionTitle, MatchCard } from "@/components/ui";
 import { samBudgetStatus } from "@/lib/samgov";
@@ -37,7 +37,7 @@ export default async function Dashboard() {
     .where(
       and(
         eq(schema.opportunities.orgId, org.id),
-        isNotNull(schema.opportunities.responseDeadline),
+        eq(schema.opportunities.active,true), isNotNull(schema.opportunities.responseDeadline),
         gte(schema.opportunities.responseDeadline, now),
         lte(schema.opportunities.responseDeadline, in14)
       )
@@ -48,11 +48,11 @@ export default async function Dashboard() {
   const topMatches = await db
     .select()
     .from(schema.opportunities)
-    .where(and(eq(schema.opportunities.orgId, org.id), isNotNull(schema.opportunities.fitScore)))
+    .where(and(eq(schema.opportunities.orgId, org.id), eq(schema.opportunities.active,true), or(isNull(schema.opportunities.responseDeadline),gte(schema.opportunities.responseDeadline,now)), isNotNull(schema.opportunities.fitScore)))
     .orderBy(desc(schema.opportunities.fitScore))
     .limit(4);
 
-  const pursuits = await db.select().from(schema.pursuits).where(eq(schema.pursuits.orgId, org.id));
+  const pursuits = await db.select().from(schema.pursuits).where(and(eq(schema.pursuits.orgId, org.id), notInArray(schema.pursuits.stage,["won","lost","archived"])));
   const alerts = await db
     .select()
     .from(schema.alerts)

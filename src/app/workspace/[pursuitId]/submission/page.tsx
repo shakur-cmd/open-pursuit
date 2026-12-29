@@ -1,3 +1,4 @@
+import { diligenceComplete } from "@/lib/workspace";
 // Submission Walkthrough tab (PRD §7): ordered steps mapping proposal pieces to
 // portal fields/instructions. The product never submits — official portals stay authoritative.
 import Link from "next/link";
@@ -39,7 +40,7 @@ export default async function SubmissionTab({ params }: { params: Promise<{ purs
     { ok: selected.length > 0 || pursuit.pursuitMode !== "prime_with_subs", text: "At least one delivery subcontractor is selected" },
     { ok: selected.every((q) => q.available && q.commitmentStatus !== "none"), text: "Selected subcontractors confirmed availability and commitment" },
     { ok: !relevantChecks.some((c) => c.status === "fail"), text: "No selected subcontractor has a failed diligence check" },
-    { ok: selected.length === 0 || relevantChecks.length > 0 && !relevantChecks.some((c) => c.status === "pending"), text: "Selected-subcontractor diligence is complete" },
+    { ok: diligenceComplete(selectedIds, relevantChecks), text: "Selected-subcontractor diligence is complete" },
     { ok: Boolean(assessment?.primeValueAdd), text: "Prime value-add and accountability are documented" },
   ];
   const dealReady = dealGates.every((g) => g.ok);

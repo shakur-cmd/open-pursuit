@@ -1,5 +1,6 @@
 // Organization profile (PRD §11) — the matching engine's foundation, per entity.
-import { getActiveOrg, updateOrgProfile } from "@/lib/actions";
+import { getActiveOrg } from "@/lib/active-org";
+import { updateOrgProfile } from "@/lib/actions";
 import { Card, SectionTitle } from "@/components/ui";
 import { redirect } from "next/navigation";
 

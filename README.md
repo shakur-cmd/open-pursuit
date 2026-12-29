@@ -19,3 +19,7 @@ One server identity shares one library across local entities. Use separate insta
 Keep this app on a trusted local machine. The rest of the workspace has no web login. Never expose it via a tunnel, reverse proxy or shared network. Protect the database, backups, credentials and exports. Configuring external AI, email, procurement APIs or Convex can transfer data outside your machine. Review data permissions and costs first. Background sync and digest scripts are optional and may send email when configured. Check source availability before scheduling.
 
 MIT licensed. Use synthetic data only in contributions, issues and screenshots.
+
+### Unattended analysis and privacy
+
+The optional intelligence digest uses a separate Claude CLI session. With `INTEL_CLAUDE_ENABLED=1`, it can send organization names, capabilities, certifications, past performance, saved searches, pursued opportunities and proposal context to Claude regardless of the app's AI settings. Leave this flag unset to disable CLI analysis. Review permissions before enabling it. Email delivery is configured separately. Keep the workspace bound to loopback on a trusted single-user machine. Entity switching separates local workflows and does not authenticate multiple users.

@@ -66,9 +66,10 @@ export async function searchEva(params: { keyword?: string; state?: string; agen
   try {
     const ctx = await browser.newContext({ userAgent: UA });
     const page = await ctx.newPage();
-    const solrResponse = page.waitForResponse((r) => r.url().includes("solrconnect.jsp"), { timeout: 60_000 });
-    await page.goto(PAGE_URL, { waitUntil: "domcontentloaded", timeout: 60_000 });
-    const first = await solrResponse; // app's own query — WAF token is now set
+    const [first] = await Promise.all([
+      page.waitForResponse((r) => r.url().includes("solrconnect.jsp"), { timeout: 60_000 }),
+      page.goto(PAGE_URL, { waitUntil: "domcontentloaded", timeout: 60_000 }),
+    ]);
     // Reuse the app's full query string (the JSP needs its facet params),
     // bumped to 100 rows and restricted to open solicitations.
     const url = first.url().replace(/rows=\d+/, "rows=100") + `&fq=${encodeURIComponent('status:"Open"')}`;

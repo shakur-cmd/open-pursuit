@@ -1,7 +1,8 @@
 // Settings: per-entity SAM.gov API key + tier, deployment-wide AI provider and
 // discovery keys. Every form gives explicit save feedback; the AI form test-calls
 // the provider so a bad key/model/URL errors immediately.
-import { getActiveOrg, saveSamSettings } from "@/lib/actions";
+import { getActiveOrg } from "@/lib/active-org";
+import { saveSamSettings } from "@/lib/actions";
 import { samBudgetStatus } from "@/lib/samgov";
 import { resolveLlmConfig, getSetting } from "@/lib/llm";
 import { resolveSearchProvider, resolveFetchProvider } from "@/lib/discovery";

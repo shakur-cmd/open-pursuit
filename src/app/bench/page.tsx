@@ -3,7 +3,8 @@ import Link from "next/link";
 import { desc, eq } from "drizzle-orm";
 import { redirect } from "next/navigation";
 import { getDb, schema } from "@/db";
-import { getActiveOrg, addSubcontractor, importSubsCsv, setSubStatus, runDiscovery, deleteSubcontractor } from "@/lib/actions";
+import { getActiveOrg } from "@/lib/active-org";
+import { addSubcontractor, importSubsCsv, setSubStatus, runDiscovery, deleteSubcontractor } from "@/lib/actions";
 import { resolveSearchProvider } from "@/lib/discovery";
 import { Card, SectionTitle } from "@/components/ui";
 
@@ -167,9 +168,9 @@ export default async function Bench() {
               )}
             </div>
             <div className="flex shrink-0 flex-col items-end gap-2">
-              <Link href={`/outreach?sub=${sub.id}`} className="text-sm text-accent underline">
+              {sub.status === "active" && <Link href={`/outreach?sub=${sub.id}`} className="text-sm text-accent underline">
                 outreach
-              </Link>
+              </Link>}
               <form action={setSubStatus.bind(null, sub.id, sub.status === "inactive" ? "active" : "inactive")}>
                 <button className="text-xs text-black/40 hover:text-black/70">
                   {sub.status === "inactive" ? "reactivate" : "deactivate"}

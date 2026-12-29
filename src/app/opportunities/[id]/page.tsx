@@ -1,6 +1,7 @@
 // Opportunity detail (PRD §7): make a pursuit decision quickly.
 import Link from "next/link";
-import { desc, eq } from "drizzle-orm";
+import { getActiveOrg } from "@/lib/active-org";
+import { and, desc, eq } from "drizzle-orm";
 import { notFound } from "next/navigation";
 import { getDb, schema } from "@/db";
 import { createPursuit, generateSummary, extractPackages, addWorkPackage, deleteWorkPackage } from "@/lib/actions";
@@ -14,12 +15,14 @@ export const dynamic = "force-dynamic";
 export default async function OpportunityDetail({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const db = await getDb();
-  const [opp] = await db.select().from(schema.opportunities).where(eq(schema.opportunities.id, id));
+  const org = await getActiveOrg();
+  if (!org) notFound();
+  const [opp] = await db.select().from(schema.opportunities).where(and(eq(schema.opportunities.id, id),eq(schema.opportunities.orgId,org.id)));
   if (!opp) notFound();
   const [pursuit] = await db.select().from(schema.pursuits).where(eq(schema.pursuits.opportunityId, id));
   const canAi = await aiEnabled();
   const snapshots = await db
-    .select()
+    .select({id:schema.opportunitySnapshots.id,capturedAt:schema.opportunitySnapshots.capturedAt})
     .from(schema.opportunitySnapshots)
     .where(eq(schema.opportunitySnapshots.opportunityId, id))
     .orderBy(desc(schema.opportunitySnapshots.capturedAt));

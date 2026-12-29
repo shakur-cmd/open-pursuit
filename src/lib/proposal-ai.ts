@@ -226,11 +226,11 @@ export interface ComplianceVerdict {
   note: string;
 }
 
-function sectionsContext(sections: ProposalSection[]): string {
+export function sectionsContext(sections: ProposalSection[]): string {
   const drafted = sections.filter((s) => s.content);
   if (drafted.length === 0) return "No drafted sections yet.";
   return drafted
-    .map((s) => `### ${s.title} (${s.kind})\n${(s.content ?? "").slice(0, 6000)}`)
+    .map((s) => `### ${s.title} (${s.kind})\n${s.content ?? ""}`)
     .join("\n\n");
 }
 
@@ -250,15 +250,21 @@ export async function complianceCheck(reqs: Requirement[], sections: ProposalSec
     prompt: `Requirements:\n${requirementsContext(reqs, reqs.length)}\n\nDrafted sections:\n${sectionsContext(sections)}`,
   });
   const verdicts = parseJson<ComplianceVerdict[]>(text);
+  return checkedVerdicts(verdicts, reqs.length);
+}
+
+export function checkedVerdicts(verdicts: ComplianceVerdict[], count: number) {
   if (!Array.isArray(verdicts)) throw new Error("AI compliance output was not an array.");
-  return verdicts.filter(
+  const valid = verdicts.filter(
     (v) =>
       v &&
       Number.isInteger(v.index) &&
       v.index >= 1 &&
-      v.index <= reqs.length &&
+      v.index <= count && typeof v.note === "string" &&
       ["addressed", "partial", "missing"].includes(v.verdict)
   );
+  if (verdicts.length !== count || new Set(valid.map(v => v.index)).size !== count) throw new Error("Incomplete or duplicate compliance verdicts");
+  return valid;
 }
 
 export interface EvaluatorReview {

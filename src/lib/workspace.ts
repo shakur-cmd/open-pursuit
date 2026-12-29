@@ -1,23 +1,21 @@
 // Response Workspace shared bits (PRD §7): loader + tab/label definitions.
 
 import { and, eq } from "drizzle-orm";
+import { getActiveOrg } from "@/lib/active-org";
 import { notFound } from "next/navigation";
 import { getDb, schema } from "@/db";
 
 /** Load pursuit + opportunity + org for a workspace page; 404s on a bad id. */
-export async function getWorkspace(pursuitId: string) {
+export async function getWorkspace(pursuitId: string, expectedOrg?: string, expectedOpp?: string) {
+  const org = await getActiveOrg();
+  if (!org || (expectedOrg !== undefined && expectedOrg !== org.id)) notFound();
   const db = await getDb();
   const [row] = await db
     .select({ pursuit: schema.pursuits, opp: schema.opportunities })
     .from(schema.pursuits)
     .innerJoin(schema.opportunities, eq(schema.pursuits.opportunityId, schema.opportunities.id))
-    .where(eq(schema.pursuits.id, pursuitId));
-  if (!row) notFound();
-  const [org] = await db
-    .select()
-    .from(schema.organizations)
-    .where(eq(schema.organizations.id, row.pursuit.orgId));
-  if (!org) notFound();
+    .where(and(eq(schema.pursuits.id, pursuitId), eq(schema.pursuits.orgId, org.id), eq(schema.opportunities.orgId, org.id)));
+  if (!row || (expectedOpp !== undefined && expectedOpp !== row.opp.id)) notFound();
   return { pursuit: row.pursuit, opp: row.opp, org, db };
 }
 
@@ -92,3 +90,20 @@ export const CONTENT_KINDS: Record<string, string> = {
   capability_statement: "Capability statement",
   other: "Other",
 };
+
+export async function assertSubcontractor(orgId: string, id: string | null) {
+  if (!id) return;
+  const db = await getDb();
+  const t = schema.subcontractors;
+  const [row] = await db.select({ id: t.id }).from(t).where(and(eq(t.id, id), eq(t.orgId, orgId)));
+  if (!row) notFound();
+}
+
+export const CHECKS = ["exclusions", "registration", "license", "insurance", "bonding", "safety", "references", "capacity", "access", "small_business", "similarly_situated", "conflict"];
+
+export function diligenceComplete(selectedIds: Set<string>, checks: Pick<typeof schema.diligenceChecks.$inferSelect, "kind" | "status" | "subcontractorId" | "expiresAt">[]) {
+  const today = new Date().toISOString().slice(0, 10);
+  return [...selectedIds].every(id => CHECKS.every(kind => checks.some(c =>
+    c.subcontractorId === id && c.kind === kind && ["na", "pass"].includes(c.status) && (!c.expiresAt || c.expiresAt >= today)
+  )));
+}

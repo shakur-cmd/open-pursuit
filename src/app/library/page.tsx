@@ -3,7 +3,7 @@
 import { desc, eq } from "drizzle-orm";
 import { redirect } from "next/navigation";
 import { getDb, schema } from "@/db";
-import { getActiveOrg } from "@/lib/actions";
+import { getActiveOrg } from "@/lib/active-org";
 import {
   addContentItem,
   updateContentItem,

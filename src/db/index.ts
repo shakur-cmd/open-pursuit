@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { renameSync, rmdirSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as schema from "./schema";
 
@@ -13,7 +13,7 @@ import * as schema from "./schema";
 //  2. Auto-migrate: pending drizzle/*.sql migrations apply on open, so running
 //     `db:push` alongside the dev server is never necessary.
 //  3. Rotating backups: before opening, .pgdata is snapshotted to .pgdata-backups/
-//     (at most once per 20h, keep 3) so corruption means restore, not data loss.
+//     (before upgrades or after 20h, keep 3) so corruption means restore, not data loss.
 
 const DATA_DIR = ".pgdata";
 const LOCK_FILE = ".pgdata.lock.json";
@@ -23,77 +23,86 @@ const BACKUPS_TO_KEEP = 3;
 
 type Db = ReturnType<typeof makeDb> extends Promise<infer T> ? T : never;
 
-function pidAlive(pid: number): boolean {
+export function acquireOwnership() {
+  const lock = join(process.cwd(), LOCK_FILE);
+  // Serialize stale-lock recovery too. A contender cannot unlink a newer owner's lock.
+  const guard = lock + ".acquiring";
+  const record = JSON.stringify({ pid: process.pid, id: crypto.randomUUID() });
+  mkdirSync(guard);
   try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function acquireOwnership(): void {
-  const lockPath = join(process.cwd(), LOCK_FILE);
-  if (existsSync(lockPath)) {
-    try {
-      const lock = JSON.parse(readFileSync(lockPath, "utf8")) as { pid?: number; cmd?: string };
-      if (lock.pid && lock.pid !== process.pid && pidAlive(lock.pid)) {
-        throw new Error(
-          `Another process already has ${DATA_DIR} open: pid ${lock.pid} (${lock.cmd ?? "unknown"}). ` +
-            "PGlite is single-process — stop that process first (usually the dev server), then retry. " +
-            "Refusing to open the database twice; a concurrent open corrupts it."
-        );
+    if (existsSync(lock)) {
+      const { pid } = JSON.parse(readFileSync(lock, "utf8"));
+      if (!Number.isSafeInteger(pid) || pid <= 0) throw Error("Invalid PGlite owner");
+      try {
+        process.kill(pid, 0);
+        throw Error(`Process ${pid} already owns .pgdata. Stop it first.`);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
       }
-    } catch (e) {
-      if (e instanceof Error && e.message.includes("single-process")) throw e;
-      // Unreadable/garbled lock file from a crash — treat as stale.
+      rmSync(lock);
     }
+    writeFileSync(lock, record, { flag: "wx", mode: 0o600 });
+  } finally {
+    rmdirSync(guard);
   }
-  writeFileSync(lockPath, JSON.stringify({ pid: process.pid, cmd: process.argv.slice(1).join(" "), startedAt: new Date().toISOString() }));
-  // Best-effort release; a SIGKILL leaves the file behind, and the liveness
-  // check above treats a dead owner's lock as stale.
-  process.on("exit", () => {
-    try {
-      const lock = JSON.parse(readFileSync(lockPath, "utf8")) as { pid?: number };
-      if (lock.pid === process.pid) rmSync(lockPath, { force: true });
-    } catch {
-      /* already gone */
-    }
-  });
+  function release() {
+    process.off("exit", release);
+    if (existsSync(lock) && readFileSync(lock, "utf8") === record) rmSync(lock);
+  }
+  process.once("exit", release);
+  return release;
 }
 
-function backupIfDue(): void {
-  const dataPath = join(process.cwd(), DATA_DIR);
-  if (!existsSync(dataPath)) return;
-  const backupRoot = join(process.cwd(), BACKUP_DIR);
-  mkdirSync(backupRoot, { recursive: true });
-  const backups = readdirSync(backupRoot).sort(); // names are ISO-ish timestamps → lexicographic = chronological
-  const newest = backups[backups.length - 1];
-  if (newest) {
-    const age = Date.now() - new Date(newest.replace(/_/g, ":")).getTime();
-    if (Number.isFinite(age) && age < BACKUP_MIN_AGE_MS) return;
+function backupIfDue(force: boolean) {
+  if (!existsSync(DATA_DIR)) return;
+  mkdirSync(BACKUP_DIR, { recursive: true, mode: 0o700 });
+  const backups = readdirSync(BACKUP_DIR, { withFileTypes: true })
+    .filter(e => e.isDirectory() && /^\d{4}-\d\d-\d\dT\d\d_\d\d_\d\d(\.\d{3})?$/.test(e.name))
+    .map(e => e.name).sort();
+  const latest = backups.at(-1);
+  if (!force && latest && Date.now() - Date.parse(latest.replaceAll("_", ":") + "Z") < BACKUP_MIN_AGE_MS) return;
+  const stamp = new Date().toISOString().replaceAll(":", "_").slice(0, -1);
+  const tmp = join(BACKUP_DIR, crypto.randomUUID());
+  try {
+    cpSync(DATA_DIR, tmp, { recursive: true });
+    renameSync(tmp, join(BACKUP_DIR, stamp));
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
   }
-  const stamp = new Date().toISOString().replace(/:/g, "_").slice(0, 19);
-  cpSync(dataPath, join(backupRoot, stamp), { recursive: true });
   for (const old of backups.slice(0, Math.max(0, backups.length + 1 - BACKUPS_TO_KEEP))) {
-    rmSync(join(backupRoot, old), { recursive: true, force: true });
+    rmSync(join(BACKUP_DIR, old), { recursive: true });
   }
 }
 
-/** Apply pending drizzle/*.sql migrations, tracked in _migrations (same contract as scripts/db-push.ts). */
-async function migrate(exec: (sql: string) => Promise<unknown>, query: (sql: string, params: unknown[]) => Promise<{ rows: Array<{ name: string }> }>) {
-  await exec(`CREATE TABLE IF NOT EXISTS _migrations (name text PRIMARY KEY, applied_at timestamptz DEFAULT now())`);
-  const { rows } = await query(`SELECT name FROM _migrations`, []);
-  const applied = new Set(rows.map((r) => r.name));
-  const dir = join(process.cwd(), "drizzle");
-  if (!existsSync(dir)) return;
-  for (const f of readdirSync(dir).filter((n) => n.endsWith(".sql")).sort()) {
+function files() {
+  return readdirSync("drizzle").filter(f => f.endsWith(".sql")).sort();
+}
+
+// The caller owns the transaction and keeps all statements on one connection.
+export async function migrate(exec: (sql: string) => Promise<unknown>, query: (sql: string, params: string[]) => Promise<{ rows: { name: string }[] }>, migrations = files()) {
+  await exec("CREATE TABLE IF NOT EXISTS _migrations (name text PRIMARY KEY, applied_at timestamptz DEFAULT now())");
+  const { rows } = await query("SELECT name FROM _migrations", []);
+  const applied = new Set(rows.map(r => r.name));
+  for (const f of migrations) {
     if (applied.has(f)) continue;
-    for (const stmt of readFileSync(join(dir, f), "utf8").split("--> statement-breakpoint")) {
+    for (const stmt of readFileSync(join("drizzle", f), "utf8").split("--> statement-breakpoint")) {
       if (stmt.trim()) await exec(stmt);
     }
-    await query(`INSERT INTO _migrations (name) VALUES ($1)`, [f]);
-    console.log(`[db] applied migration ${f}`);
+    await query("INSERT INTO _migrations (name) VALUES ($1)", [f]);
+  }
+}
+
+export async function postgresTransaction<T>(client: import("pg").PoolClient, work: () => Promise<T>) {
+  await client.query("BEGIN");
+  try {
+    await client.query("SELECT pg_advisory_xact_lock(749620436)");
+    await migrate(sql => client.query(sql), (sql, args) => client.query(sql, args));
+    const result = await work();
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
   }
 }
 
@@ -102,28 +111,45 @@ async function makeDb() {
     const { drizzle } = await import("drizzle-orm/node-postgres");
     const { Pool } = await import("pg");
     const pool = new Pool({ connectionString: process.env.DATABASE_URL });
-    await migrate(
-      (sql) => pool.query(sql),
-      (sql, params) => pool.query(sql, params as never)
-    );
-    return drizzle(pool, { schema });
+    pool.on("error", error => console.error("Idle PostgreSQL connection lost", error.message));
+    try {
+      const client = await pool.connect();
+      try { await postgresTransaction(client, async () => {}); }
+      finally { client.release(); }
+      return drizzle(pool, { schema });
+    } catch (error) {
+      await pool.end();
+      throw error;
+    }
   }
-  acquireOwnership();
-  backupIfDue();
   const { drizzle } = await import("drizzle-orm/pglite");
   const { PGlite } = await import("@electric-sql/pglite");
-  const client = new PGlite(DATA_DIR);
-  await migrate(
-    (sql) => client.exec(sql),
-    async (sql, params) => (await client.query(sql, params as never)) as { rows: Array<{ name: string }> }
-  );
-  return drizzle(client, { schema });
+  const release = acquireOwnership();
+  let client;
+  try {
+    const migrations = files();
+    // Store the last successful migration set with the data so restores carry it too.
+    const marker = join(DATA_DIR, ".applied-files");
+    const version = JSON.stringify(migrations);
+    const changed = !existsSync(marker) || readFileSync(marker, "utf8") !== version;
+    backupIfDue(changed);
+    client = new PGlite(DATA_DIR);
+    await client.transaction(tx => migrate(sql => tx.exec(sql), (sql, params) => tx.query(sql, params), migrations));
+    if (changed) writeFileSync(marker, version);
+    return drizzle(client, { schema });
+  } catch (error) {
+    try { await client?.close(); } finally { release(); }
+    throw error;
+  }
 }
 
 const g = globalThis as unknown as { __db?: Promise<Db> };
 
 export function getDb(): Promise<Db> {
-  if (!g.__db) g.__db = makeDb();
+  if (!g.__db) g.__db = makeDb().catch(error => {
+    delete g.__db;
+    throw error;
+  });
   return g.__db;
 }
 

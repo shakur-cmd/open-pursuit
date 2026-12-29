@@ -1,7 +1,7 @@
 // Subcontractors tab (PRD §7): pursuit-scoped view of packages, matches, and sub inputs.
 // Read-mostly — the working surfaces stay on Bench and Outreach.
 import Link from "next/link";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { getDb, schema } from "@/db";
 import { getWorkspace } from "@/lib/workspace";
 import { matchSubs } from "@/lib/matching";
@@ -26,16 +26,14 @@ export default async function SubcontractorsTab({ params }: { params: Promise<{ 
     .innerJoin(schema.subcontractors, eq(schema.outreachRequests.subcontractorId, schema.subcontractors.id))
     .where(eq(schema.outreachRequests.opportunityId, opp.id))
     .orderBy(desc(schema.outreachRequests.createdAt));
-  const responses = await db
-    .select({ resp: schema.subResponses, sub: schema.subcontractors })
-    .from(schema.subResponses)
-    .innerJoin(schema.subcontractors, eq(schema.subResponses.subcontractorId, schema.subcontractors.id))
-    .where(eq(schema.subResponses.orgId, org.id))
-    .orderBy(desc(schema.subResponses.createdAt));
-
-  // Subs actually engaged on this pursuit = anyone with an outreach request against this opportunity.
-  const engagedSubIds = new Set(requests.map(({ req }) => req.subcontractorId));
-  const engagedResponses = responses.filter(({ resp }) => engagedSubIds.has(resp.subcontractorId));
+  const r = schema.subResponses, request = schema.outreachRequests, sub = schema.subcontractors;
+  const engagedResponses = await db
+    .select({ resp: {id:r.id, extracted:r.extracted, gaps:r.gaps}, sub: {name:sub.name} })
+    .from(r)
+    .innerJoin(sub, eq(r.subcontractorId, sub.id))
+    .innerJoin(request, and(eq(request.id,r.outreachRequestId), eq(request.subcontractorId,sub.id)))
+    .where(and(eq(r.orgId,org.id), eq(request.orgId,org.id), eq(sub.orgId,org.id), eq(request.opportunityId,opp.id)))
+    .orderBy(desc(r.createdAt));
 
   return (
     <div className="space-y-4">

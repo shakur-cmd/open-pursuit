@@ -1,7 +1,7 @@
 // Drafts tab (PRD §7): section-by-section drafting from approved sources,
 // with citations ([R-n], [LIB: title], [SUB: name]) and unsupported-claim flags.
 import Link from "next/link";
-import { and, eq } from "drizzle-orm";
+import { and, count, eq } from "drizzle-orm";
 import { getDb, schema } from "@/db";
 import { getWorkspace, getSections, SECTION_KINDS, SECTION_STATUS_LABELS } from "@/lib/workspace";
 import { runSectionDraft, saveSectionContent, setSectionStatus, clearSectionFlag } from "@/lib/proposal-actions";
@@ -24,8 +24,8 @@ export default async function DraftsTab({ params }: { params: Promise<{ pursuitI
   const canAi = await aiEnabled();
   const db = await getDb();
   const sections = await getSections(pursuit.id);
-  const approvedLib = await db
-    .select()
+  const [{ total: approvedLib }] = await db
+    .select({total:count()})
     .from(schema.contentItems)
     .where(and(eq(schema.contentItems.orgId, org.id), eq(schema.contentItems.approved, true)));
 
@@ -47,8 +47,8 @@ export default async function DraftsTab({ params }: { params: Promise<{ pursuitI
       <Card>
         <SectionTitle>Drafting progress</SectionTitle>
         <p className="text-sm text-black/60">
-          {drafted} of {sections.length} sections drafted · {approvedLib.length} approved library items available as
-          source material{approvedLib.length === 0 && (
+          {drafted} of {sections.length} sections drafted · {approvedLib} approved library items available as
+          source material{approvedLib === 0 && (
             <>
               {" "}
               — <Link href="/library" className="underline">add and approve content</Link> so drafts can cite your

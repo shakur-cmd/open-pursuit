@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import "./globals.css";
-import { getActiveOrg, switchOrg } from "@/lib/actions";
+import { getActiveOrg } from "@/lib/active-org";
+import { switchOrg } from "@/lib/actions";
 import { getDb, schema } from "@/db";
 import { profileFlags } from "@/lib/readiness";
 

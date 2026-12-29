@@ -218,7 +218,7 @@ export function scoreOpportunity(opp: Opportunity, org: Organization): FitResult
     ["sdvosb", "SDVOSB", /\bsdvosb\b|service.disabled veteran/i],
     ["vosb", "VOSB", /\bvosb\b(?!\s*and)|(?<!service.disabled )veteran.owned small business/i],
   ];
-  const needed = certNeedles.filter(([n, , rx]) => setAside.includes(n) || rx.test(lowText));
+  const needed = certNeedles.filter(([n, , rx]) => setAside.includes(n) || rx.test(setAside) || rx.test(lowText));
   const orgCerts = org.certifications.map((c) => c.toLowerCase());
   let credPts = 10;
   let credReason = "No special certification required.";
@@ -264,6 +264,9 @@ export function scoreOpportunity(opp: Opportunity, org: Organization): FitResult
   } else if (dlPts === 0) {
     recommendation = "no_bid";
     reasons.push("Response deadline has passed.");
+  } else if (opp.source === "samgov" && (!opp.description || /^https?:\/\//i.test(opp.description))) {
+    recommendation = "watch";
+    reasons.push("SAM.gov description unavailable. Verify the full notice before pursuing.");
   } else if (soleSource) {
     recommendation = "watch";
     reasons.push("Sole-source/intent-to-award notice — not open competition; useful only as recompete intelligence.");

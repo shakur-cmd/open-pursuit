@@ -27,45 +27,57 @@ function stableStringify(v: unknown): string {
     .join(",")}}`;
 }
 
-export async function upsertOpportunity(
-  orgId: string,
-  n: NormalizedOpportunity
-): Promise<{ id: string; isNew: boolean; amended: boolean }> {
+export async function upsertBatch(orgId: string, results: NormalizedOpportunity[]) {
+  if (!results.length) return [];
   const db = await getDb();
-  const [existing] = await db
-    .select()
-    .from(schema.opportunities)
-    .where(
-      and(
-        eq(schema.opportunities.orgId, orgId),
-        eq(schema.opportunities.source, n.source),
-        eq(schema.opportunities.sourceId, n.sourceId)
-      )
-    );
-  if (existing) {
-    // Amendment tracking (PRD §2): snapshot when the payload changed.
-    if (stableStringify(existing.raw) !== stableStringify(n.raw)) {
-      await db.insert(schema.opportunitySnapshots).values({ opportunityId: existing.id, raw: existing.raw ?? {} });
-      await db.update(schema.opportunities).set({ ...n, fetchedAt: new Date() }).where(eq(schema.opportunities.id, existing.id));
-      await db.insert(schema.alerts).values({
-        orgId,
-        kind: "amendment",
-        message: `Updated: ${n.title}`,
-        opportunityId: existing.id,
-      });
-      return { id: existing.id, isNew: false, amended: true };
+  const source = results[0].source;
+  const incoming = new Map(results.map(n => [n.sourceId, n]));
+  const o = schema.opportunities;
+  return db.transaction(async tx => {
+    const rows = await tx.select({id:o.id, sourceId:o.sourceId, scoredAt:o.scoredAt, raw:o.raw, description:o.description})
+      .from(o).where(and(eq(o.orgId,orgId),eq(o.source,source),inArray(o.sourceId,[...incoming.keys()])))
+      .orderBy(o.id).for("update");
+    const changes = [];
+    for (const existing of rows) {
+      const n = incoming.get(existing.sourceId)!;
+      incoming.delete(existing.sourceId);
+      if (source === "samgov" && !n.description && existing.description && !/^https?:\/\//i.test(existing.description)
+        && stableStringify({ ...(n.raw as object), description: existing.description }) === stableStringify(existing.raw)) {
+        n.description = existing.description;
+        n.raw = { ...(n.raw as object), description: existing.description };
+      }
+      const amended = stableStringify(existing.raw) !== stableStringify(n.raw);
+      if (amended) {
+        await tx.insert(schema.opportunitySnapshots).values({ opportunityId: existing.id, raw: existing.raw ?? {} });
+        await tx.update(o).set({ ...n, fetchedAt: new Date(), scoredAt: null, scoreBreakdown: null }).where(eq(o.id, existing.id));
+        await tx.insert(schema.alerts).values({orgId, kind:"amendment", message:`Updated: ${n.title}`, opportunityId:existing.id});
+      }
+      changes.push({ id:existing.id, isNew:false, amended, needsScore:!existing.scoredAt });
     }
-    return { id: existing.id, isNew: false, amended: false };
-  }
-  const [row] = await db.insert(schema.opportunities).values({ orgId, ...n }).returning();
-  return { id: row.id, isNew: true, amended: false };
+    if (incoming.size) {
+      const fresh = await tx.insert(o).values([...incoming.values()].map(n => ({orgId,...n})))
+        .onConflictDoNothing().returning();
+      changes.push(...fresh.map(({id})=>({id,isNew:true,amended:false,needsScore:true})));
+    }
+    return changes;
+  });
 }
 
-export async function rescoreOrg(orgId: string): Promise<void> {
+export async function upsertOpportunity(orgId: string, n: NormalizedOpportunity) {
+  const [result] = await upsertBatch(orgId,[n]);
+  if (result) return result;
+  // Another sync inserted the same source ID between the read and insert.
+  const [retry] = await upsertBatch(orgId,[n]);
+  if (!retry) throw Error("Concurrent opportunity change. Retry sync.");
+  return retry;
+}
+
+export async function rescoreOrg(orgId: string, ids?: string[]): Promise<void> {
+  if (ids && !ids.length) return;
   const db = await getDb();
   const [org] = await db.select().from(schema.organizations).where(eq(schema.organizations.id, orgId));
   if (!org) return;
-  const opps = await db.select().from(schema.opportunities).where(eq(schema.opportunities.orgId, orgId));
+  const opps = await db.select().from(schema.opportunities).where(and(eq(schema.opportunities.orgId, orgId), ids && inArray(schema.opportunities.id,ids)));
   for (const opp of opps) {
     const fit = scoreOpportunity(opp, org);
     await db
@@ -90,8 +102,8 @@ export async function runSavedSearchById(searchId: string): Promise<{ fetched: n
   const [org] = await db.select().from(schema.organizations).where(eq(schema.organizations.id, s.orgId));
   if (!org) return { fetched: 0 };
   const normalized = await runOneSearch(org, s);
-  for (const n of normalized) await upsertOpportunity(org.id, n);
-  await rescoreOrg(org.id);
+  const rows = await upsertBatch(org.id, normalized);
+  await rescoreOrg(org.id,rows.filter(r=>r.needsScore || r.amended).map(r=>r.id));
   await db.update(schema.savedSearches).set({ lastRunAt: new Date() }).where(eq(schema.savedSearches.id, s.id));
   await db.insert(schema.alerts).values({
     orgId: org.id,
@@ -112,10 +124,21 @@ export interface OrgSyncResult {
   upcomingDeadlines: Opportunity[]; // deadline inside the window, newly alerted this run
 }
 
-async function runOneSearch(org: Organization, s: SavedSearch): Promise<NormalizedOpportunity[]> {
+type Listings = Map<string, Promise<NormalizedOpportunity[]>>;
+async function runOneSearch(org: Organization, s: SavedSearch, cache?: Listings, reservedRequests = 0): Promise<NormalizedOpportunity[]> {
   const source = SOURCES[s.source];
   if (!source) throw new Error(`Unknown saved-search source "${s.source}"`);
-  return source.search(org, s.params);
+  if (!cache || !["eva","subnet","vendornet","nyscr"].includes(s.source)) return source.search(org, s.params, reservedRequests);
+  if (!cache.has(s.source)) cache.set(s.source, source.search(org, {}));
+  const rows = await cache.get(s.source)!;
+  const kw = s.params.keyword?.trim().toLowerCase();
+  const agency = s.params.agency?.trim().toLowerCase();
+  const state = s.params.state?.trim().toUpperCase();
+  return rows.filter(o => {
+    if (s.source === "eva" && agency && !o.agency?.toLowerCase().includes(agency)) return false;
+    if (s.source === "subnet" && state && o.placeOfPerformanceState !== state) return false;
+    return !kw || `${o.title} ${(s.source === "vendornet" ? o.agency : o.description) ?? ""}`.toLowerCase().includes(kw);
+  });
 }
 
 /** Run every saved search for one org, rescore, and generate new_match + deadline alerts. */
@@ -128,20 +151,22 @@ export async function runOrgDailySync(org: Organization, trigger: "manual" | "da
   };
   const newIds: string[] = [];
   const amendedIds: string[] = [];
+  const dirty = new Set<string>();
 
   const searches = await db.select().from(schema.savedSearches).where(eq(schema.savedSearches.orgId, org.id));
   if (!searches.length) result.errors.push("No saved searches configured — nothing to sync. Add some on the Search page.");
 
   // Free sources first, SAM.gov (budgeted) last so a blown budget never blocks the rest.
   const ordered = [...searches].sort((a, b) => Number(a.source === "samgov") - Number(b.source === "samgov"));
+  const listings: Listings = new Map();
   let samBudgetHit = false;
-  for (const s of ordered) {
+  for (const [index,s] of ordered.entries()) {
     if (s.source === "samgov" && samBudgetHit) continue;
     try {
-      const normalized = await runOneSearch(org, s);
+      const normalized = await runOneSearch(org, s, listings, ordered.length - index - 1);
       result.fetched += normalized.length;
-      for (const n of normalized) {
-        const { id, isNew, amended } = await upsertOpportunity(org.id, n);
+      for (const { id, isNew, amended, needsScore } of await upsertBatch(org.id, normalized)) {
+        if (needsScore || amended) dirty.add(id);
         if (isNew) newIds.push(id);
         if (amended) amendedIds.push(id);
       }
@@ -154,12 +179,13 @@ export async function runOrgDailySync(org: Organization, trigger: "manual" | "da
     }
   }
 
-  await rescoreOrg(org.id);
+  await rescoreOrg(org.id,[...dirty]);
 
   // new_match alerts: first-seen opportunities that score well (or would, once readiness gaps close).
   if (newIds.length) {
     const fresh = await db.select().from(schema.opportunities).where(inArray(schema.opportunities.id, newIds));
     for (const opp of fresh) {
+      if (!opp.active || opp.eligibilityGate === "blocked" || opp.recommendation === "no_bid" || (opp.source === "samgov" && !opp.description)) continue;
       const qualifies =
         (opp.fitScore ?? 0) >= NEW_MATCH_MIN_SCORE ||
         (opp.eligibilityGate === "future_ready" && (opp.futureFitScore ?? 0) >= NEW_MATCH_MIN_SCORE);
@@ -199,19 +225,19 @@ export async function runOrgDailySync(org: Organization, trigger: "manual" | "da
         .where(inArray(schema.pursuits.opportunityId, closing.map((o) => o.id)))).map((r) => r.oppId)
     );
     const alreadyAlerted = new Set(
-      (await db.select({ oppId: schema.alerts.opportunityId }).from(schema.alerts)
+      (await db.select({ oppId: schema.alerts.opportunityId, message: schema.alerts.message }).from(schema.alerts)
         .where(and(eq(schema.alerts.kind, "deadline"), inArray(schema.alerts.opportunityId, closing.map((o) => o.id)))))
-        .map((r) => r.oppId)
+        .map((r) => r.oppId + ":" + r.message.slice(-24))
     );
     for (const opp of closing) {
       const relevant = pursued.has(opp.id) || (opp.fitScore ?? 0) >= NEW_MATCH_MIN_SCORE;
-      if (!relevant || alreadyAlerted.has(opp.id)) continue;
+      if (!relevant || alreadyAlerted.has(opp.id + ":" + opp.responseDeadline!.toISOString())) continue;
       const days = Math.ceil((opp.responseDeadline!.getTime() - now.getTime()) / 86_400_000);
       result.upcomingDeadlines.push(opp);
       await db.insert(schema.alerts).values({
         orgId: org.id,
         kind: "deadline",
-        message: `Deadline in ${days} day${days === 1 ? "" : "s"}: ${opp.title}`,
+        message: `Deadline in ${days} day${days === 1 ? "" : "s"}: ${opp.title} · ${opp.responseDeadline!.toISOString()}`,
         opportunityId: opp.id,
       });
     }
@@ -225,7 +251,7 @@ export async function runOrgDailySync(org: Organization, trigger: "manual" | "da
       const since = new Date(now.getTime() - 30 * 86_400_000);
       const recent = await db.select({ id: schema.alerts.id }).from(schema.alerts)
         .where(and(eq(schema.alerts.orgId, org.id), eq(schema.alerts.kind, "deadline"),
-          like(schema.alerts.message, "SAM.gov registration renew%"), gte(schema.alerts.createdAt, since)));
+          like(schema.alerts.message, days >= 0 ? "SAM.gov registration renew%" : "SAM.gov registration EXPIRED%"), gte(schema.alerts.createdAt, since)));
       if (!recent.length) {
         await db.insert(schema.alerts).values({
           orgId: org.id,

@@ -1,7 +1,8 @@
 // Readiness checklist (PRD §7) — guides UEI/SAM/API-key/certification setup.
 import { eq } from "drizzle-orm";
 import { getDb, schema } from "@/db";
-import { getActiveOrg, setReadinessStatus } from "@/lib/actions";
+import { getActiveOrg } from "@/lib/active-org";
+import { setReadinessStatus } from "@/lib/actions";
 import { READINESS_CHECKLIST, readinessProgress } from "@/lib/readiness";
 import { Card } from "@/components/ui";
 import { redirect } from "next/navigation";

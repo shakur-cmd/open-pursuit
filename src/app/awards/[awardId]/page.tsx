@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { notFound } from "next/navigation";
 import { Card, SectionTitle } from "@/components/ui";
-import { getActiveOrg } from "@/lib/actions";
+import { getActiveOrg } from "@/lib/active-org";
 import { getDb, schema } from "@/db";
 import { addAwardDeliverable, addAwardInvoice, addContractMod, updateAwardDeliverable, updateAwardInvoice, updateSubcontractAgreement } from "@/lib/deal-actions";
 export const dynamic="force-dynamic";const input="w-full rounded border border-black/20 px-2 py-1.5 text-sm";

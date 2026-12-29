@@ -1,7 +1,8 @@
 // Export assembly (PRD §7 Export tab, §14): one loader gathers the whole package;
 // DOCX (the Google-Docs path — Drive converts it natively), XLSX matrix, markdown.
 
-import { asc, eq } from "drizzle-orm";
+import { getActiveOrg } from "@/lib/active-org";
+import { and, asc, eq } from "drizzle-orm";
 import { getDb, schema } from "@/db";
 import type {
   AttachmentItem,
@@ -27,40 +28,41 @@ export interface ProposalPackage {
 }
 
 export async function loadProposalPackage(pursuitId: string): Promise<ProposalPackage | null> {
+  const org = await getActiveOrg();
+  if (!org) return null;
   const db = await getDb();
-  const [pursuit] = await db.select().from(schema.pursuits).where(eq(schema.pursuits.id, pursuitId));
+  const [pursuit] = await db.select().from(schema.pursuits).where(and(eq(schema.pursuits.id, pursuitId), eq(schema.pursuits.orgId, org.id)));
   if (!pursuit) return null;
   const [opp] = await db
     .select()
     .from(schema.opportunities)
-    .where(eq(schema.opportunities.id, pursuit.opportunityId));
-  const [org] = await db.select().from(schema.organizations).where(eq(schema.organizations.id, pursuit.orgId));
+    .where(and(eq(schema.opportunities.id, pursuit.opportunityId), eq(schema.opportunities.orgId, org.id)));
   if (!opp || !org) return null;
   const [sections, requirements, attachments, budget, steps] = await Promise.all([
     db
       .select()
       .from(schema.proposalSections)
-      .where(eq(schema.proposalSections.pursuitId, pursuitId))
+      .where(and(eq(schema.proposalSections.pursuitId, pursuitId), eq(schema.proposalSections.orgId, org.id)))
       .orderBy(asc(schema.proposalSections.sortOrder), asc(schema.proposalSections.createdAt)),
     db
       .select()
       .from(schema.requirements)
-      .where(eq(schema.requirements.opportunityId, opp.id))
+      .where(and(eq(schema.requirements.opportunityId, opp.id), eq(schema.requirements.orgId, org.id)))
       .orderBy(asc(schema.requirements.sortOrder), asc(schema.requirements.createdAt)),
     db
       .select()
       .from(schema.attachmentItems)
-      .where(eq(schema.attachmentItems.pursuitId, pursuitId))
+      .where(and(eq(schema.attachmentItems.pursuitId, pursuitId), eq(schema.attachmentItems.orgId, org.id)))
       .orderBy(asc(schema.attachmentItems.createdAt)),
     db
       .select()
       .from(schema.budgetLines)
-      .where(eq(schema.budgetLines.pursuitId, pursuitId))
+      .where(and(eq(schema.budgetLines.pursuitId, pursuitId), eq(schema.budgetLines.orgId, org.id)))
       .orderBy(asc(schema.budgetLines.createdAt)),
     db
       .select()
       .from(schema.submissionSteps)
-      .where(eq(schema.submissionSteps.pursuitId, pursuitId))
+      .where(and(eq(schema.submissionSteps.pursuitId, pursuitId), eq(schema.submissionSteps.orgId, org.id)))
       .orderBy(asc(schema.submissionSteps.sortOrder), asc(schema.submissionSteps.createdAt)),
   ]);
   return { org, opp, pursuit, sections, requirements, attachments, budget, steps };

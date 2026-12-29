@@ -10,7 +10,8 @@ export default async function IntelligencePage({ params }: { params: Promise<{ p
   const { pursuit, opp, db } = await getWorkspace(pursuitId);
   const rows = await db.select().from((await import("@/db")).schema.awardComparables).where(eq((await import("@/db")).schema.awardComparables.opportunityId, opp.id)).orderBy(desc((await import("@/db")).schema.awardComparables.obligatedAmount));
   const values = rows.map((r) => r.obligatedAmount).filter((n) => n > 0).sort((a, b) => a - b);
-  const median = values.length ? values[Math.floor(values.length / 2)] : 0;
+  const mid = Math.floor(values.length / 2);
+  const median = values.length % 2 ? values[mid] : values.length ? (values[mid - 1] + values[mid]) / 2 : 0;
   const recipients = new Set(rows.map((r) => r.recipientName).filter(Boolean)).size;
   return <div className="space-y-4">
     <Card>

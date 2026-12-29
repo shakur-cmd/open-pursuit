@@ -18,19 +18,21 @@ export class SamBudgetExceededError extends Error {
   }
 }
 
-async function consumeBudget(orgId: string, tier: string): Promise<void> {
+async function consumeBudget(orgId: string, tier: string, reserved = 0): Promise<void> {
   const db = await getDb();
   const today = new Date().toISOString().slice(0, 10);
-  const budget = DAILY_BUDGET[tier] ?? 10;
+  const budget = (DAILY_BUDGET[tier] ?? 10) - reserved;
+  if (budget <= 0) throw new SamBudgetExceededError(0, 0);
   const [row] = await db
     .insert(schema.apiUsage)
     .values({ orgId, api: "samgov", day: today, count: 1 })
     .onConflictDoUpdate({
       target: [schema.apiUsage.orgId, schema.apiUsage.api, schema.apiUsage.day],
       set: { count: sql`${schema.apiUsage.count} + 1` },
+      setWhere: sql`${schema.apiUsage.count} < ${budget}`,
     })
     .returning();
-  if (row.count > budget) throw new SamBudgetExceededError(row.count, budget);
+  if (!row) throw new SamBudgetExceededError(budget, budget);
 }
 
 export async function samBudgetStatus(orgId: string, tier: string) {
@@ -55,6 +57,7 @@ export function samKeyFor(org: { samApiKey: string | null }): string | null {
 }
 
 export interface SamSearchParams {
+  reservedRequests?: number;
   postedFrom: string; // MM/dd/yyyy — required by the API; max range 1 year
   postedTo: string;
   title?: string;
@@ -107,11 +110,30 @@ export async function searchSam(
   if (params.state) q.set("state", params.state);
   if (params.ptype) q.set("ptype", params.ptype);
 
-  const res = await fetch(`${BASE}?${q}`, { cache: "no-store" });
-  if (!res.ok) throw new Error(`SAM.gov ${res.status}: ${await res.text()}`);
+  const res = await fetch(`${BASE}?${q}`, { cache: "no-store", redirect: "error", signal: AbortSignal.timeout(30000) });
+  if (!res.ok) throw new Error(`SAM.gov ${res.status}`);
   const json = await res.json();
+  const notices = (json.opportunitiesData ?? []) as SamNotice[];
+  for (const notice of notices) {
+    if (!notice.description || !/^https?:\/\//i.test(notice.description)) continue;
+    const link = URL.parse(notice.description);
+    if (link?.origin !== "https://api.sam.gov" || !link.pathname.endsWith("/noticedesc") ||
+        link.searchParams.get("noticeid") !== notice.noticeId || link.username || link.password) continue;
+    try {
+      await consumeBudget(orgId, tier, params.reservedRequests);
+    } catch (error) {
+      if (error instanceof SamBudgetExceededError) break;
+      throw error;
+    }
+    link.searchParams.set("api_key", apiKey);
+    const detail = await fetch(link, { redirect: "error", signal: AbortSignal.timeout(15000), cache: "no-store" })
+      .catch(() => null);
+    if (!detail?.ok) continue;
+    const data = await detail.json().catch(() => null);
+    if (typeof data?.description === "string") notice.description = data.description;
+  }
   return {
-    notices: (json.opportunitiesData ?? []) as SamNotice[],
+    notices,
     totalRecords: json.totalRecords ?? 0,
   };
 }
@@ -139,7 +161,7 @@ export function normalizeSamNotice(n: SamNotice) {
     placeOfPerformanceState: n.placeOfPerformance?.state?.code ?? null,
     awardCeiling: awardAmount,
     url: n.uiLink ?? `https://sam.gov/opp/${n.noticeId}/view`,
-    description: n.description ?? null,
+    description: /^https?:\/\//i.test(n.description ?? "") ? null : n.description ?? null,
     active: n.active !== "No",
     raw: n as unknown,
   };

@@ -2,7 +2,8 @@
 import Link from "next/link";
 import { desc, eq } from "drizzle-orm";
 import { getDb, schema } from "@/db";
-import { getActiveOrg, updatePursuitStage } from "@/lib/actions";
+import { getActiveOrg } from "@/lib/active-org";
+import { updatePursuitStage } from "@/lib/actions";
 import { Card, RecBadge, daysLeft } from "@/components/ui";
 import { redirect } from "next/navigation";
 

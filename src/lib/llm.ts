@@ -1,11 +1,11 @@
 // Provider-agnostic LLM layer. Two backends cover practically everything:
-//  - "anthropic": official Anthropic SDK (default when ANTHROPIC_API_KEY is set)
+//  - "anthropic": official Anthropic SDK (environment fallback after OpenRouter)
 //  - "openai-compatible": OpenRouter, OpenAI, Groq, Together, local Ollama, etc.
 //    (all speak the same POST {baseUrl}/chat/completions wire format)
 // Config resolution: Settings UI (app_settings table) overrides environment.
 // Nothing else in the app imports a vendor SDK — swap providers freely.
 
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { getDb, schema } from "@/db";
 
 export interface LlmConfig {
@@ -91,13 +91,15 @@ export async function setSetting(key: string, value: string): Promise<void> {
 }
 
 export async function resolveLlmConfig(): Promise<LlmConfig | null> {
-  const [provider, model, apiKey, baseUrl] = await Promise.all([
-    getSetting("ai.provider"),
-    getSetting("ai.model"),
-    getSetting("ai.apiKey"),
-    getSetting("ai.baseUrl"),
-  ]);
-
+  const db = await getDb();
+  // Read the credential and destination in the same snapshot.
+  const settings = schema.appSettings;
+  const rows = await db.select().from(settings).where(inArray(settings.key, ["ai.provider","ai.model","ai.apiKey","ai.baseUrl"]));
+  const values = new Map(rows.map(row => [row.key,row.value]));
+  const provider = values.get("ai.provider");
+  const model = values.get("ai.model");
+  const apiKey = values.get("ai.apiKey");
+  const baseUrl = values.get("ai.baseUrl");
   // Settings UI wins when a provider was chosen there.
   if (provider === "anthropic" && (apiKey || process.env.ANTHROPIC_API_KEY)) {
     return {
@@ -107,15 +109,16 @@ export async function resolveLlmConfig(): Promise<LlmConfig | null> {
       baseUrl: "",
     };
   }
-  if (provider === "openai-compatible" && apiKey !== null && baseUrl) {
+  if (provider === "openai-compatible" && baseUrl) {
     return {
       provider: "openai-compatible",
       model: model || "",
-      apiKey: apiKey ?? "", // Ollama and some local servers need no key
+      apiKey: apiKey ?? (baseUrl === PROVIDER_PRESETS.openrouter.baseUrl ? process.env.OPENROUTER_API_KEY ?? "" : ""), // Ollama and some local servers need no key
       baseUrl: normalizeOpenAiCompatibleBaseUrl(baseUrl),
     };
   }
 
+  if (provider) return null;
   // Env fallbacks when nothing was configured in the UI.
   if (process.env.OPENROUTER_API_KEY) {
     return {
@@ -169,6 +172,7 @@ export async function complete({ system, prompt, maxTokens = 1024 }: CompletePar
   const baseUrl = normalizeOpenAiCompatibleBaseUrl(cfg.baseUrl);
   const res = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
+    redirect: "error",
     headers: {
       "Content-Type": "application/json",
       ...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}),
@@ -244,4 +248,10 @@ async function formatProviderError(baseUrl: string, res: Response): Promise<stri
   }
 
   return `${baseUrl} ${res.status}: ${message.slice(0, 300)}`;
+}
+
+export function retainedKey(config: LlmConfig | null, provider: string, baseUrl: string) {
+  if (!config || config.provider !== provider || config.baseUrl !== baseUrl)
+    throw new Error("Enter a new key or clear the key field when changing provider or endpoint.");
+  return config.apiKey;
 }

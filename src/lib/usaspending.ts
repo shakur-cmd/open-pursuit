@@ -14,7 +14,7 @@ export interface SpendingComparable {
   potentialAmount: number | null;
   naicsCode: string | null;
   pscCode: string | null;
-  sourceUrl: string;
+  sourceUrl: string | null;
   raw: unknown;
 }
 
@@ -37,31 +37,35 @@ export async function searchComparableAwards(input: {
   };
   if (input.naicsCode) filters.naics_codes = [input.naicsCode];
   if (input.pscCode) filters.psc_codes = [input.pscCode];
-  // Agency names from SAM often contain a hierarchy; only use the leaf when it is useful.
-  const agency = input.agency?.split(".").pop()?.trim();
+  // Agency names from SAM often contain a hierarchy; USAspending expects the top tier.
+  const agency = input.agency?.split(".")[0]?.trim();
   if (agency && agency.length > 3 && agency.length < 100) filters.agencies = [{ type: "awarding", tier: "toptier", name: agency }];
 
   const fields = [
-    "Award ID", "Recipient Name", "Award Amount", "Total Outlays", "Description",
+    "Award ID", "Recipient Name", "Award Amount", "Description",
     "Start Date", "End Date", "Awarding Agency", "NAICS Code", "PSC Code",
   ];
   const request = { filters, fields, page: 1, limit: Math.min(input.limit ?? 20, 50), subawards: false };
-  let res = await fetch(`${BASE}/search/spending_by_award/`, {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(request), cache: "no-store",
-  });
-  // Agency naming differs between SAM and USAspending. Retry without it rather than
-  // turning a harmless vocabulary mismatch into an empty intelligence panel.
-  if (!res.ok && filters.agencies) {
-    delete filters.agencies;
-    res = await fetch(`${BASE}/search/spending_by_award/`, {
+  async function search() {
+    const res = await fetch(`${BASE}/search/spending_by_award/`, {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ ...request, filters }), cache: "no-store",
+      body: JSON.stringify(request), cache: "no-store",
     });
+    if (!res.ok) {
+      if (filters.agencies) return [];
+      throw new Error(`USAspending ${res.status}: ${(await res.text()).slice(0, 500)}`);
+    }
+    const json = await res.json() as { results?: Array<Record<string, unknown>> };
+    return json.results ?? [];
   }
-  if (!res.ok) throw new Error(`USAspending ${res.status}: ${(await res.text()).slice(0, 500)}`);
-  const json = await res.json() as { results?: Array<Record<string, unknown>> };
-  return (json.results ?? []).map((r) => {
-    const awardId = String(r["Award ID"] ?? r.generated_unique_award_id ?? "");
+  let results = await search();
+  if (!results.length && filters.agencies) {
+    delete filters.agencies;
+    results = await search();
+  }
+  return results.map((r) => {
+    const generatedId = String(r.generated_internal_id ?? r.generated_unique_award_id ?? "");
+    const awardId = String(r["Award ID"] ?? generatedId);
     return {
       awardId,
       recipientName: r["Recipient Name"] ? String(r["Recipient Name"]) : null,
@@ -70,10 +74,10 @@ export async function searchComparableAwards(input: {
       startDate: r["Start Date"] ? String(r["Start Date"]).slice(0, 10) : null,
       endDate: r["End Date"] ? String(r["End Date"]).slice(0, 10) : null,
       obligatedAmount: Math.round(Number(r["Award Amount"] ?? 0)) || 0,
-      potentialAmount: r["Total Outlays"] == null ? null : Math.round(Number(r["Total Outlays"])) || null,
+      potentialAmount: null, // The search response does not establish potential value.
       naicsCode: r["NAICS Code"] ? String(r["NAICS Code"]) : input.naicsCode ?? null,
       pscCode: r["PSC Code"] ? String(r["PSC Code"]) : input.pscCode ?? null,
-      sourceUrl: `https://www.usaspending.gov/award/${encodeURIComponent(awardId)}`,
+      sourceUrl: generatedId ? `https://www.usaspending.gov/award/${encodeURIComponent(generatedId)}` : null,
       raw: r,
     };
   }).filter((r) => r.awardId);

@@ -1,7 +1,8 @@
 // Search & Matches (PRD §7): sync sources, filter, triage via match cards.
 import { and, desc, eq, isNotNull } from "drizzle-orm";
 import { getDb, schema } from "@/db";
-import { getActiveOrg, syncGrants, syncSam, saveSearch, runSavedSearch, rescoreAll } from "@/lib/actions";
+import { getActiveOrg } from "@/lib/active-org";
+import { syncGrants, syncSam, saveSearch, runSavedSearch, rescoreAll } from "@/lib/actions";
 import { Card, SectionTitle, MatchCard } from "@/components/ui";
 import { SOURCES } from "@/lib/sources";
 import { redirect } from "next/navigation";

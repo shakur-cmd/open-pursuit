@@ -1,10 +1,12 @@
 // Outreach Center (PRD §7): turn work packages into clear subcontractor asks,
 // track due dates, and normalize whatever comes back into proposal inputs.
+import { pastDue } from "@/lib/due-date";
 import Link from "next/link";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { redirect } from "next/navigation";
 import { getDb, schema } from "@/db";
-import { getActiveOrg, createOutreach, setOutreachStatus, intakeResponse } from "@/lib/actions";
+import { getActiveOrg } from "@/lib/active-org";
+import { createOutreach, setOutreachStatus, intakeResponse } from "@/lib/actions";
 import { aiEnabled, RESPONSE_TOPICS, type OutreachKind } from "@/lib/ai";
 import { Card, SectionTitle } from "@/components/ui";
 
@@ -59,7 +61,7 @@ export default async function Outreach({
     .where(eq(schema.subResponses.orgId, org.id))
     .orderBy(desc(schema.subResponses.createdAt));
   const packages = params.opp
-    ? await db.select().from(schema.workPackages).where(eq(schema.workPackages.opportunityId, params.opp))
+    ? await db.select().from(schema.workPackages).where(and(eq(schema.workPackages.opportunityId, params.opp),eq(schema.workPackages.orgId,org.id)))
     : [];
 
   const generate = async (fd: FormData) => {
@@ -90,7 +92,8 @@ export default async function Outreach({
           <form action={generate} className="flex flex-wrap items-center gap-2">
             <input type="hidden" name="orgId" value={org.id} />
             <input type="hidden" name="opportunityId" value={params.opp ?? ""} />
-            <select name="subcontractorId" defaultValue={params.sub} className={inputCls}>
+            <select name="subcontractorId" required defaultValue={bench.some(s=>s.id===params.sub) ? params.sub : ""} className={inputCls}>
+              <option value="" disabled>Select an active subcontractor</option>
               {bench.map((s) => (
                 <option key={s.id} value={s.id}>{s.name}</option>
               ))}
@@ -181,12 +184,12 @@ export default async function Outreach({
                         ? "bg-accent-soft text-accent"
                         : req.status === "declined"
                           ? "bg-red-50 text-danger"
-                          : req.dueDate && new Date(req.dueDate) < new Date()
+                          : req.dueDate && pastDue(req.dueDate)
                             ? "bg-warn-soft text-warn"
                             : "bg-black/5"
                     }`}
                   >
-                    {req.status === "sent" && req.dueDate && new Date(req.dueDate) < new Date() ? "overdue" : req.status}
+                    {req.status === "sent" && req.dueDate && pastDue(req.dueDate) ? "overdue" : req.status}
                   </span>
                 </p>
                 <p className="text-xs text-black/50">

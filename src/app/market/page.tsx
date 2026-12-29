@@ -1,6 +1,6 @@
 import { and, desc, eq, lt } from "drizzle-orm";
 import { getDb, schema } from "@/db";
-import { getActiveOrg } from "@/lib/actions";
+import { getActiveOrg } from "@/lib/active-org";
 import Link from "next/link";
 
 export default async function Market() {

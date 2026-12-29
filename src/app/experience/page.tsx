@@ -1,3 +1,4 @@
+import { experienceToken } from "@/lib/experience-token";
 import { ConvexHttpClient } from "convex/browser";
 import { anyApi } from "convex/server";
 import { revalidatePath } from "next/cache";
@@ -10,10 +11,10 @@ type Entry = { [K in keyof typeof fields]: Infer<typeof fields[K]> };
 
 async function connection() {
   const host = (await headers()).get("host") ?? "";
-  const { CONVEX_URL, CONVEX_EXPERIENCE_JWT } = process.env;
-  if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host) || !CONVEX_URL || !CONVEX_EXPERIENCE_JWT) return;
+  const { NEXT_PUBLIC_CONVEX_URL: CONVEX_URL, EXPERIENCE_PRIVATE_KEY } = process.env;
+  if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host) || !CONVEX_URL || !EXPERIENCE_PRIVATE_KEY) return;
   const client = new ConvexHttpClient(CONVEX_URL);
-  client.setAuth(CONVEX_EXPERIENCE_JWT);
+  client.setAuth(experienceToken(CONVEX_URL, EXPERIENCE_PRIVATE_KEY));
   return client;
 }
 
@@ -59,7 +60,7 @@ export default async function Experience({searchParams}: {searchParams: Promise<
     <h1 className="text-2xl font-semibold">Experience library</h1>
     <p>Shared across entities for this signed-in Convex identity. Approval records permission only. Nothing here is automatically published or sent to AI.</p>
     {(await searchParams).error && <p role="alert">Save could not be confirmed. Check the record, credentials and client consent date before retrying.</p>}
-    {!client ? <p>Open on localhost and configure CONVEX_URL and CONVEX_EXPERIENCE_JWT to connect your private library.</p>
+    {!client ? <p>Open on localhost and run the experience setup script to connect your private library.</p>
       : !records ? <p role="alert">Library unavailable. Check your connection and token.</p>
       : <>{editor()}{records.map(r=><article key={r.key}>{editor(r)}<p className="text-sm">{r.kind} · {r.canShare ? "Sharing approved" : "Private"} · {r.referenceConsentDate ? "Reference consent recorded" : "No reference consent recorded"}</p></article>)}</>}
   </section>;

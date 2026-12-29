@@ -1,5 +1,7 @@
 # Open Pursuit
 
+Built by **CodeMyVibe** · [Fictional walkthrough and technical case study](DEMO.md) · [Installation](INSTALL.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
+
 A single-operator, local workspace for finding grants and contracts, reviewing fit, managing pursuits, preparing proposals and tracking awards. Market intelligence shows notices past their recorded deadline. Check original buyer documents and amendments before relying on any score or draft.
 
 ## Run locally
@@ -8,9 +10,7 @@ Use Node 24 and Bun. Run `bun install --frozen-lockfile`, optionally `bun run db
 
 ## Private experience library
 
-**Upgrading from the original JWT setup?** Keep your existing deployment and credentials intact until you have verified access to any records you need. The new identity does not automatically inherit old records. Back up `.env.local` securely outside the repository. In the new workspace, remove the entire `CONVEX_EXPERIENCE_JWT` line before setup. Even a commented line containing that name blocks the script. Never commit the backup.
-
-Use a fresh dedicated Convex development deployment. From this repository select it with `bunx convex deployment create TEAM:PROJECT:dev/library --type dev --select` using your own team and project. Run `node scripts/setup-experience.mjs`, then `bunx convex dev --once`. Restart Next. The setup script creates a private signing key in .env.local and registers its public key on the deployment. Keep the private key on your trusted local machine. Anyone with this key can access the library. The server signs five-minute tokens. Never expose the local server to other users.
+The workspace runs locally without Convex. For an optional experience library, use [the installer](INSTALL.md) with your own Convex account and dedicated deployment. You control the data, credentials and service costs. The maintainer provides no shared backend.
 
 One server identity shares one library across local entities. Use separate instances and identities for separate operators. Client reference consent and permission to share are independent. Neither grants public access. No automatic import of client records or inclusion in proposal prompts.
 

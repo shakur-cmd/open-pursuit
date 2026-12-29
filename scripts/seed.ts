@@ -1,69 +1,57 @@
-// Creates a demo entity so the app has something to show on first run.
-// Also seeds one realistic manual RFP + pursuit so the Response Workspace is
-// explorable before any SAM.gov key exists. Guarded: runs only on an empty DB.
 import { getDb, schema } from "../src/db";
 
-const DEMO_RFP = `SOLICITATION: Grounds Maintenance and Facility Support Services — Federal Field Office Campus
-
-SECTION C — STATEMENT OF WORK
-C.1 The Contractor shall provide all labor, supervision, equipment, and materials to perform grounds maintenance across the 12-acre campus, including weekly mowing April–October, edging and trimming, seasonal planting, irrigation system inspection, and snow/ice removal November–March with a 4-hour response time after snowfall exceeding 2 inches.
-C.2 The Contractor shall perform interior facility support: daily janitorial service for 3 buildings (58,000 sq ft total), restroom servicing twice daily, trash/recycling collection, and quarterly window cleaning.
-C.3 The Contractor shall provide a dedicated on-site supervisor during business hours and maintain a quality control program with monthly self-inspections reported to the COR.
-C.4 All personnel shall pass facility access screening. No security clearance is required.
-
-SECTION L — INSTRUCTIONS TO OFFERORS
-L.1 Proposals are due no later than 30 days after issuance, submitted electronically via SAM.gov as a single PDF not exceeding 25 pages.
-L.2 Volume I (Technical) shall include: (a) technical approach, (b) management and staffing plan identifying the on-site supervisor, (c) quality control plan, (d) past performance: three references for similar services within the last 3 years.
-L.3 Volume II (Price) shall include a firm-fixed monthly price and a price breakdown by task area.
-L.4 Offerors shall complete and return Attachment 1 (Representations and Certifications), Attachment 2 (Past Performance Questionnaire, sent directly by references), and Attachment 3 (Wage Determination acknowledgment).
-
-SECTION M — EVALUATION
-M.1 Award will be made on a best-value tradeoff basis considering: technical approach, management/staffing, past performance, and price. Technical factors combined are significantly more important than price.
-M.2 The Government intends to award without discussions.
-
-This is a total small business set-aside under NAICS 561730. Estimated award value $85,000/year, base plus two option years. Subcontracting is permitted; the limitations on subcontracting in FAR 52.219-14 apply.`;
+const clauses = [
+  "Describe how a second import of the same records will avoid duplicates.",
+  "Explain how a staff member will refresh the report independently after handoff.",
+];
 
 async function main() {
   const db = await getDb();
-  const existing = await db.select().from(schema.organizations).limit(1);
-  if (existing.length) {
-    console.log("already seeded:", existing[0].name);
-    return;
-  }
-  const [org] = await db
-    .insert(schema.organizations)
-    .values({
-      name: "My Company",
-      samStatus: "none",
-      capabilities: "project management, facilities maintenance coordination, subcontractor management",
-    })
-    .returning();
-  console.log("seeded entity:", org.name, org.id);
+  // A partial example would make the next run believe setup already succeeded.
+  const id = await db.transaction(async tx => {
+    const [existing] = await tx.select({ id: schema.organizations.id }).from(schema.organizations).limit(1);
+    if (existing) return;
 
-  const deadline = new Date(Date.now() + 30 * 86_400_000);
-  const [opp] = await db
-    .insert(schema.opportunities)
-    .values({
-      orgId: org.id,
+    const [{ id: orgId }] = await tx.insert(schema.organizations).values({
+      name: "Sample Studio (demo)",
+      capabilities: "Data integration, reporting and staff training",
+    }).returning();
+    const now = new Date();
+    const [{ id: opportunityId }] = await tx.insert(schema.opportunities).values({
+      orgId,
       source: "manual",
-      sourceId: "demo-grounds-maintenance",
-      title: "Grounds Maintenance and Facility Support Services (demo)",
-      agency: "General Services Administration — Field Office Campus",
+      sourceId: "demo-reporting",
+      title: "Community grant reporting pilot (demo)",
+      agency: "Fictional Community Fund",
       noticeType: "Solicitation",
-      postedDate: new Date().toISOString().slice(0, 10),
-      responseDeadline: deadline,
-      naicsCode: "561730",
-      setAside: "Total Small Business Set-Aside",
-      description: DEMO_RFP,
-      awardCeiling: 85000,
-      active: true,
-    })
-    .returning();
-  const [pursuit] = await db
-    .insert(schema.pursuits)
-    .values({ orgId: org.id, opportunityId: opp.id, stage: "drafting", pursuitMode: "prime_with_subs" })
-    .returning();
-  console.log("seeded demo RFP + pursuit:", pursuit.id);
+      postedDate: now.toISOString().slice(0, 10),
+      responseDeadline: new Date(now.getTime() + 30 * 86_400_000),
+      description: [
+        "Fictional exercise. No real submission is possible.",
+        "Our team combines grant reports from separate spreadsheets every month. We want one repeatable refresh.",
+        ...clauses.map((text, i) => "Section " + (i + 1) + ". " + text),
+        "Attachment A. Include a sample reconciliation report with invented data.",
+      ].join("\n\n"),
+    }).returning();
+    const [{ id: pursuitId }] = await tx.insert(schema.pursuits).values({
+      orgId, opportunityId, stage: "drafting", pursuitMode: "prime",
+    }).returning();
+    const [{ id: proposalSectionId }] = await tx.insert(schema.proposalSections).values({
+      orgId, pursuitId, title: "Monthly refresh", source: "manual", kind: "technical_approach",
+      status: "drafted",
+      content: "We will match on grant ID and reporting month, update existing rows and reject missing IDs. We will run the same input twice and compare record counts and totals.\n\nFor handoff, we will give staff a checklist and observe a staff member refreshing a new month without assistance. The operator will compare the result with the original spreadsheet before publishing.",
+    }).returning();
+    await tx.insert(schema.requirements).values(clauses.map((text, i) => ({
+      orgId, opportunityId, proposalSectionId, text, sortOrder: i,
+      source: "manual", sourceRef: "Section " + (i + 1), category: "technical",
+      owner: "Project lead", status: i === 0 ? "addressed" : "in_progress",
+    })));
+    await tx.insert(schema.attachmentItems).values({
+      orgId, pursuitId, source: "manual", name: "Attachment A · Sample reconciliation report",
+    });
+    return pursuitId;
+  });
+  console.log(id ? `Demo ready at /workspace/${id}/matrix` : "An entity already exists. No demo added.");
 }
 
 main().then(() => process.exit(0));

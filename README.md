@@ -8,6 +8,8 @@ Use Node 24 and Bun. Run `bun install --frozen-lockfile`, optionally `bun run db
 
 ## Private experience library
 
+**Upgrading from the original JWT setup?** Keep your existing deployment and credentials intact until you have verified access to any records you need. The new identity does not automatically inherit old records. Back up `.env.local` securely outside the repository. In the new workspace, remove the entire `CONVEX_EXPERIENCE_JWT` line before setup. Even a commented line containing that name blocks the script. Never commit the backup.
+
 Use a fresh dedicated Convex development deployment. From this repository select it with `bunx convex deployment create TEAM:PROJECT:dev/library --type dev --select` using your own team and project. Run `node scripts/setup-experience.mjs`, then `bunx convex dev --once`. Restart Next. The setup script creates a private signing key in .env.local and registers its public key on the deployment. Keep the private key on your trusted local machine. Anyone with this key can access the library. The server signs five-minute tokens. Never expose the local server to other users.
 
 One server identity shares one library across local entities. Use separate instances and identities for separate operators. Client reference consent and permission to share are independent. Neither grants public access. No automatic import of client records or inclusion in proposal prompts.
